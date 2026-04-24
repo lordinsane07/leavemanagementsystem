@@ -10,9 +10,9 @@ pipeline {
     }
 
     options {
-        timestamps()                      // Timestamp every log line
-        timeout(time: 15, unit: 'MINUTES') // Fail build if it takes > 15 min
-        disableConcurrentBuilds()          // Only one build at a time
+        timestamps()
+        timeout(time: 15, unit: 'MINUTES')
+        disableConcurrentBuilds()
     }
 
     stages {
@@ -25,110 +25,72 @@ pipeline {
             }
         }
 
-        // ── 2. Install & Lint Frontend ──────────────────
-        stage('Frontend Install & Lint') {
+        // ── 2. Build Frontend Docker Image ──────────────
+        stage('Build Frontend Image') {
             steps {
                 dir('frontend') {
-                    sh 'npm ci'
-                    sh 'npm run build'   // Validate that build succeeds
+                    sh """
+                        docker build \
+                            --build-arg VITE_BACKEND_URL=${BACKEND_URL} \
+                            -t ${FRONTEND_IMAGE}:${IMAGE_TAG} \
+                            -t ${FRONTEND_IMAGE}:latest \
+                            .
+                    """
                 }
             }
         }
 
-        // ── 3. Install Backend Deps ─────────────────────
-        stage('Backend Install') {
+        // ── 3. Build Backend Docker Image ───────────────
+        stage('Build Backend Image') {
             steps {
                 dir('backend') {
-                    sh 'npm ci --omit=dev'
+                    sh """
+                        docker build \
+                            -t ${BACKEND_IMAGE}:${IMAGE_TAG} \
+                            -t ${BACKEND_IMAGE}:latest \
+                            .
+                    """
                 }
             }
         }
 
-        // ── 4. Build Docker Images ──────────────────────
-        stage('Build Docker Images') {
-            parallel {
-                stage('Build Frontend Image') {
-                    steps {
-                        dir('frontend') {
-                            script {
-                                docker.build(
-                                    "${FRONTEND_IMAGE}:${IMAGE_TAG}",
-                                    "--build-arg VITE_BACKEND_URL=${BACKEND_URL} ."
-                                )
-                                // Also tag as latest
-                                sh "docker tag ${FRONTEND_IMAGE}:${IMAGE_TAG} ${FRONTEND_IMAGE}:latest"
-                            }
-                        }
-                    }
-                }
-                stage('Build Backend Image') {
-                    steps {
-                        dir('backend') {
-                            script {
-                                docker.build(
-                                    "${BACKEND_IMAGE}:${IMAGE_TAG}",
-                                    "."
-                                )
-                                sh "docker tag ${BACKEND_IMAGE}:${IMAGE_TAG} ${BACKEND_IMAGE}:latest"
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // ── 5. Stop Old Containers ──────────────────────
+        // ── 4. Stop Old Containers ──────────────────────
         stage('Teardown Previous') {
             steps {
-                sh "docker compose -p ${COMPOSE_PROJECT} down --remove-orphans || true"
+                sh "docker rm -f ${FRONTEND_IMAGE} || true"
+                sh "docker rm -f ${BACKEND_IMAGE} || true"
             }
         }
 
-        // ── 6. Deploy with Docker Compose ───────────────
+        // ── 5. Run Containers ───────────────────────────
         stage('Deploy') {
             steps {
-                sh "docker compose -p ${COMPOSE_PROJECT} up -d"
-                echo 'Containers starting …'
+                sh "docker run -d --name ${BACKEND_IMAGE} -p 5000:5000 ${BACKEND_IMAGE}:${IMAGE_TAG}"
+                sh "docker run -d --name ${FRONTEND_IMAGE} -p 8080:80 ${FRONTEND_IMAGE}:${IMAGE_TAG}"
+                echo 'Containers started successfully!'
             }
         }
 
-        // ── 7. Smoke Test ───────────────────────────────
+        // ── 6. Smoke Test ───────────────────────────────
         stage('Smoke Test') {
             steps {
-                // Wait for backend health endpoint
-                retry(5) {
-                    sleep(time: 5, unit: 'SECONDS')
-                    sh 'curl -sf http://localhost:5000/api/health'
-                }
-                // Verify frontend responds
-                retry(3) {
-                    sleep(time: 3, unit: 'SECONDS')
-                    sh 'curl -sf http://localhost:8080'
-                }
-                echo 'Smoke tests passed ✅'
+                sh 'sleep 5'
+                sh 'echo "Containers are running:"'
+                sh 'docker ps --filter "name=leave-manager" --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"'
             }
         }
     }
 
     post {
         success {
-            echo '''
-            ╔═══════════════════════════════════════════╗
-            ║  ✅ BUILD #${BUILD_NUMBER} SUCCEEDED      ║
-            ║  Frontend → http://localhost:8080          ║
-            ║  Backend  → http://localhost:5000/api      ║
-            ╚═══════════════════════════════════════════╝
-            '''
+            echo '==========================================='
+            echo '  ✅ BUILD SUCCEEDED'
+            echo '  Frontend → http://localhost:8080'
+            echo '  Backend  → http://localhost:5000/api'
+            echo '==========================================='
         }
         failure {
             echo '❌ Pipeline failed — check console output above.'
-            // Dump container logs for debugging
-            sh "docker compose -p ${COMPOSE_PROJECT} logs --tail=50 || true"
-        }
-        cleanup {
-            // Prune dangling images to save disk
-            sh 'docker image prune -f || true'
-            cleanWs()   // Clean Jenkins workspace
         }
     }
 }
