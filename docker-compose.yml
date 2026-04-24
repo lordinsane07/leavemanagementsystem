@@ -1,0 +1,46 @@
+# ──────────────────────────────────────────────────
+# Leave Management System — Docker Compose
+# Spins up Frontend (Nginx) + Backend (Node.js)
+# Backend reads .env at runtime via env_file
+# ──────────────────────────────────────────────────
+
+services:
+  # ── Backend API ────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: leave-manager-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    ports:
+      - "5000:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - leave-net
+
+  # ── Frontend (Vite build → Nginx) ─────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_BACKEND_URL: http://localhost:5000/api
+    container_name: leave-manager-frontend
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - leave-net
+
+networks:
+  leave-net:
+    driver: bridge
